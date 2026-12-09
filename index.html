@@ -654,6 +654,9 @@ async function hostRoom(code, restored, hostId){
       if (!st.players[pid] && nm) for (const [oid,op] of Object.entries(st.players)){
         if (oid!==S.myId && !isOnline(oid) && op.active && op.name.trim().toLowerCase()===nm){ prevId=oid; break; }
       }
+      if (!st.players[pid] && nm && Object.entries(st.players).some(([oid,op])=>oid!==pid && op.active && isOnline(oid) && op.name.trim().toLowerCase()===nm)){
+        pub(TOP.player(code,pid), {type:"dupname"}); return;
+      }
       if (prevId) migrate(st, prevId, pid);
       st.players[pid] = { ...(st.players[pid]||{}), name:String(msg.name||"Jugador").slice(0,20), active:true };
       broadcast();
@@ -725,6 +728,7 @@ async function joinRoom(code){
     const msg=dec(buf); if (!msg) return;
     if (msg.type==="state"){ if (S.status && !S.status.startsWith("El creador")) S.status=""; setRoom(msg.state); }
     else if (msg.type==="toast") toast(msg.msg);
+    else if (msg.type==="dupname"){ const c=S.code; ls.set("tr_room",""); goHome(); S.draft.joinCode=c; S.invite=c; render(); toast("Ya hay alguien con ese nombre en la sala. Elige otro."); }
     else if (msg.type==="closed"){ toast("El creador ha cerrado la sala."); ls.set("tr_room",""); goHome(); }
   });
   onConnect();
@@ -749,6 +753,7 @@ function cleanup(){
 }
 function goHome(){ cleanup(); S.view="home"; S.code=""; S.status=""; setUrl(""); releaseAwake(); render(); }
 function leave(){
+  S.invite="";
   if (S.isHost){
     if (!confirm("Si sales, la sala se cierra para todos. ¿Salir?")) return;
     for (const pid of Object.keys(S.state.players)) if (pid!==S.myId) pub(TOP.player(S.code,pid), {type:"closed"});
@@ -957,7 +962,7 @@ function homeHTML(){
   <div class="stack">
     <div><label for="name">Tu nombre en la partida</label>
       <input class="field" id="name" maxlength="20" autocomplete="nickname" placeholder="Por ejemplo, Marta" data-draft="name"></div>
-    <button class="btn" data-act="create">Crear sala privada</button>
+    ${S.invite?`<button class="btn" data-act="join">Entrar en la sala ${esc(S.invite)}</button>`:`<button class="btn" data-act="create">Crear sala privada</button>`}
     ${last ? `<button class="btn ghost" data-act="rejoin">Volver a la sala ${esc(last)}${role==="host"?" (la creaste tú)":""}</button>` : ""}
   </div>
   <div class="or">o entra con un código</div>
@@ -965,6 +970,7 @@ function homeHTML(){
     <input class="field code" id="joinCode" maxlength="4" autocomplete="off" autocapitalize="characters" placeholder="ABCD" data-draft="joinCode" aria-label="Código de sala">
     <button class="btn" style="width:auto" data-act="join">Entrar</button>
   </div>
+  ${S.invite?`<p class="banner" style="margin-top:14px">📨 Te han invitado a la sala <b>${esc(S.invite)}</b>. Escribe tu nombre y pulsa <b>Entrar</b>.</p>`:""}
   ${TEST?`<p class="banner" style="margin-top:14px">Modo prueba: se puede empezar desde 3 jugadores.</p>`:""}
   <details class="rules">
     <summary>Cómo se juega</summary>
@@ -1244,10 +1250,12 @@ render();
 const fromUrl = (new URLSearchParams(location.search).get("sala")||"").toUpperCase().replace(/[^A-Z]/g,"").slice(0,4);
 if (fromUrl){
   S.draft.joinCode=fromUrl; render();
-  if (S.name){
+  S.invite=fromUrl; render();
+  /* Solo se entra sin preguntar si ESTA pestaña ya estaba en esa sala (recarga). Un enlace nuevo pide el nombre. */
+  if (S.name && tab.get("tr_room")===fromUrl){
     const go=()=>{
       if (typeof mqtt==="undefined") return setTimeout(go,300);
-      if (ls.get("tr_role")==="host" && ls.get("tr_room")===fromUrl){
+      if (tab.get("tr_role")==="host"){
         let saved=null; try { saved=JSON.parse(ls.get("tr_host_state")); } catch(err){}
         if (saved && saved.code===fromUrl) hostRoom(fromUrl, saved.state, saved.hostId); else joinRoom(fromUrl);
       } else joinRoom(fromUrl);
