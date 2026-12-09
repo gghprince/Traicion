@@ -542,12 +542,20 @@ const tab = {
   set(k,v){ try { sessionStorage.setItem(k,v); } catch(e){} }
 };
 function rid(n){ let s=""; const c="abcdefghijkmnpqrstuvwxyz23456789"; for(let i=0;i<n;i++) s+=c[Math.floor(Math.random()*c.length)]; return s; }
-let myId = tab.get("tr_cid"); if (!myId){ myId = rid(12); tab.set("tr_cid", myId); }
+let myId = tab.get("tr_cid");
+/* Cada pestaña necesita su propia identidad. Chrome copia los datos de la pestaña al abrir un enlace
+   desde otra o al duplicarla, así que solo se conserva la identidad si es una recarga de esta misma pestaña. */
+const NAV = ((performance.getEntriesByType && performance.getEntriesByType("navigation")[0]) || {}).type;
+function freshTab(){ myId = rid(12); tab.set("tr_cid", myId); try { sessionStorage.removeItem("tr_room"); sessionStorage.removeItem("tr_role"); } catch(e){} if (window.__trS) window.__trS.myId=myId; }
+if (!myId || NAV!=="reload") freshTab();
+/* Y por si acaso: si otra pestaña abierta ya usa esta identidad, se crea una nueva */
+let BC=null; try { BC=new BroadcastChannel("traicion_tabs"); } catch(e){}
+if (BC) BC.onmessage = ev => { const m=ev.data||{}; if (m.ask && m.ask===S.myId) BC.postMessage({taken:m.ask}); else if (m.taken && m.taken===S.myId && !S.mq) freshTab(); };
 const TEST = new URLSearchParams(location.search).get("prueba")==="1";
 
 const S = { myId, name: ls.get("tr_name"), view:"home", code:"", isHost:false, state:null, room:null, status:"",
   draft:{}, showRole:false, roleRound:0, wake:null, evSeen:null, sound: ls.get("tr_sound")!=="0" };
-S.draft.name = S.name;
+S.draft.name = S.name; window.__trS = S;
 
 const $app = document.getElementById("app");
 const esc = escL;
@@ -617,7 +625,7 @@ function readAlive(client, code, waitMs){
 function pub(topic, obj, retain){ if (S.mq && S.mq.connected) S.mq.publish(topic, typeof obj==="string"?obj:enc(obj), {qos:1, retain:!!retain}); }
 function aliveMsg(){ return {open:true, hostId:S.myId, t:Date.now()}; }
 
-async function hostRoom(code, restored, hostId){
+async function hostRoom(code, restored, hostId, checkLive){
   if (hostId){ S.myId=hostId; tab.set("tr_cid", hostId); }
   cleanup();
   const gen = ++S.gen;
@@ -629,6 +637,12 @@ async function hostRoom(code, restored, hostId){
     if (client){ bi=i; break; }
   }
   if (!client){ S.status="No hay conexión con el servidor del juego. Revisa tu internet y vuelve a intentarlo."; render(); return; }
+  if (restored && checkLive){
+    /* Si la sala sigue abierta en otra pestaña o dispositivo, se entra como jugador en vez de duplicar al anfitrión */
+    const prev = await readAlive(client, code, 1500);
+    if (gen!==S.gen){ client.end(true); return; }
+    if (prev && prev.open && Date.now()-(prev.t||0) < 25000){ client.end(true); toast("La sala sigue abierta en otra pestaña: entras como jugador."); return joinRoom(code); }
+  }
   if (!restored){
     const prev = await readAlive(client, code, 1500);
     if (gen!==S.gen){ client.end(true); return; }
@@ -1216,7 +1230,7 @@ $app.addEventListener("click", async e => {
     if (ls.get("tr_role")==="host"){
       if (!checkName() || !mqReady()) return;
       let saved=null; try { saved=JSON.parse(ls.get("tr_host_state")); } catch(err){}
-      if (saved && saved.code===code) hostRoom(code, saved.state, saved.hostId); else hostRoom(code);
+      if (saved && saved.code===code) hostRoom(code, saved.state, saved.hostId, tab.get("tr_role")!=="host"); else joinRoom(code);
     } else doJoin(code);
   }
   else if (a==="leave") leave();
@@ -1247,6 +1261,9 @@ $app.addEventListener("click", async e => {
 
 /* ---------- Arranque ---------- */
 render();
+if (BC) BC.postMessage({ask:S.myId});
+setTimeout(boot, BC ? 250 : 0);
+function boot(){
 const fromUrl = (new URLSearchParams(location.search).get("sala")||"").toUpperCase().replace(/[^A-Z]/g,"").slice(0,4);
 if (fromUrl){
   S.draft.joinCode=fromUrl; render();
@@ -1262,6 +1279,7 @@ if (fromUrl){
     };
     go();
   }
+}
 }
 })();
 </script>
