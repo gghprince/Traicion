@@ -283,9 +283,12 @@ function startMission(st){
 function resolveVote(st){
   const yes = st.order.filter(id=>st.votes[id]).length, n=st.order.length;
   const approved = yes*2 > n;
-  st.lastVote = { mission:st.mission, leader:st.order[st.leader], team:st.team.slice(), votes:Object.assign({},st.votes), approved };
+  /* Votación anónima (opción por defecto): solo se publica el recuento. Los «Creadores de opinión» votan siempre a la vista. */
+  const anon = st.anon!==false;
+  const shown = {}; for (const id of st.order) if (id in st.votes && (!anon || st.opinion.includes(id))) shown[id]=st.votes[id];
+  st.lastVote = { mission:st.mission, leader:st.order[st.leader], team:st.team.slice(), votes:shown, approved, anon, yes, no:n-yes };
   st.strongUsed=false;
-  emit(st, {type:"vote", leader:st.order[st.leader], team:st.team.slice(), votes:Object.assign({},st.votes), order:st.order.slice(), yes, no:n-yes, approved, rejects: approved?st.rejects:st.rejects+1});
+  emit(st, {type:"vote", leader:st.order[st.leader], team:st.team.slice(), votes:shown, anon, order:st.order.slice(), yes, no:n-yes, approved, rejects: approved?st.rejects:st.rejects+1});
   addLog(st, `🗳️ Votación ${approved?"<b>aprobada</b>":"<b>rechazada</b>"} (${yes} a favor, ${n-yes} en contra).`);
   st.votes={};
   if (approved){
@@ -357,7 +360,9 @@ function reduce(st, pid, a, ctx){
     }
     case "opt": {
       if (!ctx.isHost || inGame) return "noop";
-      st.plots = !!a.plots; return "";
+      if ("plots" in a) st.plots = !!a.plots;
+      if ("anon" in a) st.anon = !!a.anon;
+      return "";
     }
     case "deal": {
       if (!inGame || st.phase!=="deal" || pid!==leaderId) return "noop";
@@ -649,7 +654,7 @@ async function hostRoom(code, restored, hostId, checkLive){
     if (prev && Date.now()-(prev.t||0) < 6*3600e3){ client.end(true); return hostRoom(newCode()); }
   }
   S.mq=client; S.broker=bi; S.seen=new Map();
-  S.state = restored || { code, round:0, players:{}, chat:[], test:TEST, plots:true, evSeq:0, ...blankGame() };
+  S.state = restored || { code, round:0, players:{}, chat:[], test:TEST, plots:true, anon:true, evSeq:0, ...blankGame() };
   S.state.players[S.myId] = { ...(S.state.players[S.myId]||{}), name:S.name, active:true };
   ls.set("tr_room", code); ls.set("tr_role","host"); ls.set("tr_broker", String(bi)); S.status="";
   const onConnect = () => { client.subscribe(TOP.host(code), {qos:1}); pub(TOP.alive(code), aliveMsg(), true); S.status=""; broadcast(); };
@@ -882,8 +887,16 @@ async function fxRun(e){
         fxShow(`<div class="count">${k}</div><p>${k===3?"¿Saldrá el equipo?":k===2?"Conteniendo la respiración…":"¡Ya!"}</p>`);
         SND.tick(); vib(35); await wait(850);
       }
-      const ids=(e.order||Object.keys(e.votes)).filter(id=>id in e.votes);
-      fxShow(`<div class="vgrid">${ids.map((id,i)=>`<div class="vcard ${e.votes[id]?"y":"n"}" style="animation-delay:${i*.14}s"><b>${e.votes[id]?"✅":"❌"}</b>${N(id)}</div>`).join("")}</div>
+      let cards;
+      if (e.anon){
+        /* Anónimo: las papeletas salen barajadas y sin nombre (salvo los creadores de opinión) */
+        const open=Object.keys(e.votes||{}), hidden=[];
+        for (let i=0;i<e.yes-open.filter(id=>e.votes[id]).length;i++) hidden.push(true);
+        for (let i=0;i<e.no-open.filter(id=>!e.votes[id]).length;i++) hidden.push(false);
+        cards = [...open.map(id=>({v:e.votes[id], label:"📢 "+N(id)})), ...shuffleL(hidden).map(v=>({v, label:"Anónimo"}))];
+      } else cards=(e.order||Object.keys(e.votes)).filter(id=>id in e.votes).map(id=>({v:e.votes[id], label:N(id)}));
+      const ids=cards;
+      fxShow(`<div class="vgrid">${cards.map((c,i)=>`<div class="vcard ${c.v?"y":"n"}" style="animation-delay:${i*.14}s"><b>${c.v?"✅":"❌"}</b>${c.label}</div>`).join("")}</div>
         <div class="stamp ${e.approved?"ok":"ko"}" style="animation-delay:${ids.length*.14+.35}s">${e.approved?"APROBADA":"RECHAZADA"}</div>
         <p>${e.yes} a favor · ${e.no} en contra${e.approved?"":` · Rechazos seguidos: ${e.rejects}/5`}</p>`);
       await wait(ids.length*140+350);
@@ -989,7 +1002,7 @@ function homeHTML(){
   <details class="rules">
     <summary>Cómo se juega</summary>
     <p>Al empezar, cada uno ve en secreto su papel: <b>✊ Resistencia</b> o <b>🕵️ Espía</b>. Los espías saben quiénes son los otros espías; la Resistencia no sabe nada.</p>
-    <p>👑 En cada ronda, el líder (rota cada vez) propone un equipo. 🗳️ Todos votan a la vez. Si hay mayoría a favor, 🚀 el equipo sale de misión; si no, el liderazgo pasa al siguiente.</p>
+    <p>👑 En cada ronda, el líder (rota cada vez) propone un equipo. 🗳️ Todos votan a la vez (por defecto, en anónimo: solo se ve el recuento). Si hay mayoría a favor, 🚀 el equipo sale de misión; si no, el liderazgo pasa al siguiente.</p>
     <p>Los del equipo eligen en secreto <b>✅ Éxito</b> o <b>💣 Sabotaje</b>. La Resistencia siempre apoya; los espías pueden sabotear. Con un solo sabotaje la misión fracasa (en la 4.ª misión con 7 o más jugadores hacen falta dos).</p>
     <p>Gana la Resistencia con 3 misiones cumplidas. Ganan los espías con 3 misiones saboteadas o si se rechazan 5 propuestas seguidas.</p>
     <table class="cfg"><tr><th>Jugadores</th><th>Espías</th><th>Personas por misión</th></tr>${rows}</table>
@@ -1025,6 +1038,9 @@ function lobbyHTML(r){
   <button class="pl opt" data-act="plots" ${S.isHost?"":"disabled"} aria-pressed="${!!r.plots}">
     <span class="nm">🃏 Cartas de trama<small>${S.isHost?"Toca para cambiar.":"Lo decide el anfitrión."}</small></span>
     <span class="tag ${r.plots?"gold":""}">${r.plots?"Activadas":"Desactivadas"}</span></button>
+  <button class="pl opt" data-act="anon" ${S.isHost?"":"disabled"} aria-pressed="${r.anon!==false}">
+    <span class="nm">🗳️ Votación del equipo<small>${r.anon!==false?"Solo se ve cuántos aprueban y rechazan.":"Se ve qué ha votado cada uno (reglas oficiales)."}</small></span>
+    <span class="tag ${r.anon!==false?"gold":""}">${r.anon!==false?"Anónima":"Pública"}</span></button>
   <p class="muted" style="margin:14px 0">${info}${n>MAX_PLAYERS?" Los que sobren mirarán la partida.":""}</p>
   ${S.isHost ? `<button class="btn" data-act="start" ${n<min?"disabled":""}>🎭 Repartir papeles y empezar</button>` : `<div class="panel"><p class="muted">Esperando a que quien ha creado la sala empiece la partida.</p></div>`}
   ${chatHTML(r)}`;
@@ -1176,7 +1192,7 @@ function gameHTML(r){
     const inner=`<span class="nm ${p.online===false?"off":""}">${esc(p.name)}</span>${tags.join("")}${mark}`;
     return `<li>${pickable?`<button class="${cls.join(" ")}" data-act="pick" data-id="${esc(id)}" aria-pressed="${onTeam}">${inner}</button>`:`<div class="${cls.join(" ")}">${inner}</div>`}</li>`;
   }).join("");
-  const lvNote = showLv ? `<p class="muted" style="font-size:14px;margin:0 0 8px">Última votación (propuesta de ${pn(r,lv.leader)}): ${lv.vetoed?`aprobada, pero ✋ ${pn(r,lv.vetoed)} la tumbó`:lv.approved?"✅ aprobada":"❌ rechazada"}.</p>` : "";
+  const lvNote = showLv ? `<p class="muted" style="font-size:14px;margin:0 0 8px">Última votación (propuesta de ${pn(r,lv.leader)}): ${lv.vetoed?`aprobada, pero ✋ ${pn(r,lv.vetoed)} la tumbó`:lv.approved?"✅ aprobada":"❌ rechazada"}${lv.yes!=null?` (${lv.yes} a favor, ${lv.no} en contra${lv.anon?", voto anónimo":""})`:""}.</p>` : "";
 
   const feed=(r.log||[]).slice(-6).reverse().map(e=>`<li>${e.text}</li>`).join("");
   const spect = players(r).filter(p=>!r.order.includes(p.id));
@@ -1238,6 +1254,7 @@ $app.addEventListener("click", async e => {
   else if (a==="start") act({type:"start"});
   else if (a==="lobby") act({type:"lobby"});
   else if (a==="plots") act({type:"opt", plots:!(S.room && S.room.plots)});
+  else if (a==="anon") act({type:"opt", anon:!(S.room && S.room.anon!==false)});
   else if (a==="kick") act({type:"kick", id:b.dataset.id});
   else if (a==="pick") act({type:"pick", id:b.dataset.id});
   else if (a==="propose") act({type:"propose"});
